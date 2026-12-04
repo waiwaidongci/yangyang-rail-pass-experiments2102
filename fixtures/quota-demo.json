@@ -1,0 +1,177 @@
+[
+  {
+    "action": "create_journey",
+    "data": {
+      "journey": "north-pass",
+      "default_plan": "standard",
+      "markets": ["north-district", "east-district"]
+    },
+    "expect": {"journey": "north-pass"}
+  },
+  {
+    "action": "configure_seed",
+    "data": {
+      "journey": "north-pass",
+      "allocation_seed": "commute-demo-seed-77"
+    },
+    "expect": {"configured": true}
+  },
+  {
+    "action": "write_experiment",
+    "data": {
+      "journey": "north-pass",
+      "experiment": "alpha-checkout",
+      "revision": 1,
+      "layer": "web-checkout",
+      "slot_start": 0,
+      "slot_end": 6000,
+      "markets": ["north-district"],
+      "alternatives": [
+        {"plan": "express-purchase", "weight": 9999},
+        {"plan": "standard", "weight": 1}
+      ],
+      "note": "北区主实验"
+    },
+    "expect": {"revision": 1}
+  },
+  {
+    "action": "activate_experiment",
+    "data": {
+      "journey": "north-pass",
+      "experiment": "alpha-checkout",
+      "revision": 1
+    },
+    "expect": {"state": "active", "revision": 1}
+  },
+  {
+    "action": "write_experiment",
+    "data": {
+      "journey": "north-pass",
+      "experiment": "beta-checkout",
+      "revision": 1,
+      "layer": "web-checkout",
+      "slot_start": 6000,
+      "slot_end": 9000,
+      "markets": ["north-district"],
+      "alternatives": [
+        {"plan": "express-purchase", "weight": 9999},
+        {"plan": "standard", "weight": 1}
+      ],
+      "note": "北区对照实验"
+    },
+    "expect": {"revision": 1}
+  },
+  {
+    "action": "activate_experiment",
+    "data": {
+      "journey": "north-pass",
+      "experiment": "beta-checkout",
+      "revision": 1
+    },
+    "expect": {"state": "active", "revision": 1}
+  },
+  {
+    "action": "adjust_quotas",
+    "data": {
+      "journey": "north-pass",
+      "layer": "web-checkout",
+      "batch_id": "quota-demo-v1",
+      "quotas": [
+        {"experiment": "alpha-checkout", "quota": 6000},
+        {"experiment": "beta-checkout", "quota": 3000}
+      ]
+    },
+    "expect": {"applied": true, "status": "applied", "version": 1}
+  },
+  {
+    "action": "route_event",
+    "data": {
+      "journey": "north-pass",
+      "market": "north-district",
+      "layer": "web-checkout",
+      "event": "quota-alpha-001",
+      "rider_key": "quota-alpha-rider-34413"
+    },
+    "expect": {"event": "quota-alpha-001", "sequence": 1}
+  },
+  {
+    "action": "route_event",
+    "data": {
+      "journey": "north-pass",
+      "market": "north-district",
+      "layer": "web-checkout",
+      "event": "quota-beta-001",
+      "rider_key": "quota-beta-rider-4485"
+    },
+    "expect": {"event": "quota-beta-001", "sequence": 2}
+  },
+  {
+    "action": "route_event",
+    "data": {
+      "journey": "north-pass",
+      "market": "north-district",
+      "layer": "web-checkout",
+      "event": "quota-blank-001",
+      "rider_key": "quota-blank-rider-7208"
+    },
+    "expect": {"event": "quota-blank-001", "sequence": 3}
+  },
+  {
+    "action": "route_event",
+    "data": {
+      "journey": "north-pass",
+      "market": "north-district",
+      "layer": "web-checkout",
+      "event": "quota-alpha-001",
+      "rider_key": "quota-alpha-rider-34413"
+    },
+    "expect": {"event": "quota-alpha-001", "sequence": 1}
+  },
+  {
+    "action": "quota_status",
+    "data": {
+      "journey": "north-pass",
+      "layer": "web-checkout",
+      "include_buckets": false
+    },
+    "expect": {"active": true, "version": 1}
+  },
+  {
+    "action": "routing_summary",
+    "data": {
+      "journey": "north-pass",
+      "market": "north-district",
+      "layer": "web-checkout"
+    },
+    "expect": {"route_count": 3}
+  },
+  {
+    "action": "verify_audit",
+    "data": {},
+    "expect": {"valid": true, "checked": 3}
+  },
+  {
+    "action": "adjust_quotas",
+    "data": {
+      "journey": "north-pass",
+      "layer": "web-checkout",
+      "batch_id": "quota-demo-impossible",
+      "quotas": {"alpha-checkout": 0}
+    },
+    "expect": {"applied": false, "status": "retained", "retained": true}
+  },
+  {
+    "action": "quota_status",
+    "data": {
+      "journey": "north-pass",
+      "layer": "web-checkout",
+      "include_buckets": false
+    },
+    "expect": {"active": true, "version": 1}
+  },
+  {
+    "action": "quota_trace",
+    "data": {"event": "quota-alpha-001"},
+    "expect": {"event": "quota-alpha-001"}
+  }
+]

@@ -1,7 +1,7 @@
 """Stable, exclusive allocations that can be explained from a version snapshot."""
 import hmac
 
-from . import health, registry
+from . import health, quota, registry
 
 
 def configure(db):
@@ -71,7 +71,7 @@ def arm_choice(alternatives, bucket):
     raise ValueError("Invalid alternative weights")
 
 
-def decide(db, data):
+def decide(db, data, pinned_plan_id=None):
     journey_id = registry.key(data.get("journey"), "journey")
     base = registry.journey(db, journey_id)
     market = registry.key(data.get("market"), "market")
@@ -81,15 +81,34 @@ def decide(db, data):
         raise ValueError("Unsupported commuter market")
     seed, rider_hash = fingerprint(db, journey_id, rider)
     layer_slot = slot(db, journey_id, rider_hash, market, layer, seed)
-    available = registry.active(db, journey_id)
-    matching = [
-        item for item in available
-        if item["layer"] == layer and market in item["markets"]
-        and item["slot_start"] <= layer_slot < item["slot_end"]
-    ]
-    if len(matching) > 1:
-        raise ValueError("Active allocation invariant violated")
-    chosen = matching[0] if matching else None
+
+    requested_plan = pinned_plan_id or data.get("quota_plan_id") or data.get("allocation_plan_id")
+    quota_match = quota.match_current(
+        db, journey_id, layer, market, layer_slot, plan_id=requested_plan,
+    ) if (requested_plan or quota.current_state(db, journey_id, layer) is not None) else None
+
+    quota_context = None
+    chosen = None
+    if quota_match is not None:
+        chosen = quota_match["experiment"]
+        quota_context = {
+            "plan_id": quota_match["plan_id"],
+            "version": quota_match["version"],
+            "bucket": layer_slot,
+            "quota_buckets": quota_match.get("quota_buckets"),
+            "ownership": "quota_plan" if chosen is not None else "quota_blank",
+        }
+    else:
+        available = registry.active(db, journey_id)
+        matching = [
+            item for item in available
+            if item["layer"] == layer and market in item["markets"]
+            and item["slot_start"] <= layer_slot < item["slot_end"]
+        ]
+        if len(matching) > 1:
+            raise ValueError("Active allocation invariant violated")
+        chosen = matching[0] if matching else None
+
     default = base["default_plan"]
     planned = default
     arm_bucket = None
@@ -105,6 +124,14 @@ def decide(db, data):
         served, disposition = default, "experiment_control"
     else:
         served, disposition = planned, "experiment_variant"
+
+    if quota_context is not None:
+        allocation_window = [layer_slot, layer_slot + 1]
+    elif chosen:
+        allocation_window = [chosen["slot_start"], chosen["slot_end"]]
+    else:
+        allocation_window = None
+
     return {
         "journey": journey_id, "market": market, "layer": layer, "rider_hash": rider_hash,
         "layer_bucket": layer_slot, "arm_bucket": arm_bucket,
@@ -112,8 +139,11 @@ def decide(db, data):
         "revision": chosen["revision"] if chosen else None,
         "configured_control": default, "planned_plan": planned, "served_plan": served,
         "disposition": disposition, "health": gate,
-        "allocation_window": [chosen["slot_start"], chosen["slot_end"]] if chosen else None,
+        "allocation_window": allocation_window,
         "weights": chosen["alternatives"] if chosen else [],
+        "quota_plan": quota_context,
+        "quota_plan_id": quota_context["plan_id"] if quota_context else None,
+        "quota_version": quota_context["version"] if quota_context else None,
     }
 
 
@@ -124,14 +154,42 @@ def distribution(db, data):
     layer = registry.key(data.get("layer"), "layer")
     if market not in base["markets"]:
         raise ValueError("Unsupported commuter market")
+    samples = db.execute("""
+        SELECT COUNT(*) FROM rail_allocations WHERE journey=? AND market=? AND layer=?
+    """, (journey_id, market, layer)).fetchone()[0]
+
+    quota_state = quota.current_state(db, journey_id, layer)
+    if quota_state is not None:
+        view = quota.plan_view(db, quota_state["active_plan_id"], include_buckets=False)
+        active = quota.active_map(db, journey_id, layer)
+        slots = []
+        allocated = 0
+        for item in view["assignments"]:
+            experiment = active.get(item["experiment"])
+            if experiment is None or market not in experiment["markets"]:
+                continue
+            allocated += item["quota"]
+            slots.append({
+                "experiment": item["experiment"],
+                "revision": item["active_revision"],
+                "quota": item["quota"],
+                "ranges": item["ranges"],
+                "range": item["ranges"][0] if len(item["ranges"]) == 1 else None,
+            })
+        return {
+            "journey": journey_id, "market": market, "layer": layer,
+            "allocated_basis_points": allocated,
+            "holdout_basis_points": registry.CELLS - allocated,
+            "distinct_riders_seen": samples,
+            "quota_plan_id": view["plan_id"], "quota_version": view["version"],
+            "slots": slots,
+        }
+
     allocation_ranges = [
         item for item in registry.active(db, journey_id)
         if item["layer"] == layer and market in item["markets"]
     ]
     allocated = sum(item["slot_end"] - item["slot_start"] for item in allocation_ranges)
-    samples = db.execute("""
-        SELECT COUNT(*) FROM rail_allocations WHERE journey=? AND market=? AND layer=?
-    """, (journey_id, market, layer)).fetchone()[0]
     return {
         "journey": journey_id, "market": market, "layer": layer, "allocated_basis_points": allocated,
         "holdout_basis_points": registry.CELLS - allocated, "distinct_riders_seen": samples,

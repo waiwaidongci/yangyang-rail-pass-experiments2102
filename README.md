@@ -11,7 +11,10 @@ python3 -m service actions
 python3 -m service --db state/demo.sqlite3 demo
 python3 -m service --db state/demo.sqlite3 audit
 python3 -m service --db state/demo.sqlite3 serve
+python3 -m service --db state/quota-demo.sqlite3 demo --scenario fixtures/quota-demo.json
 ```
+
+同层多实验的粘性桶位配额整批调额、失败整批保留、并发分组同方案与原号回读见 [docs/QUOTA.md](docs/QUOTA.md)。
 
 使用 Python 3.11.2。CLI、HTTP 服务和测试仅依赖标准库。已有 pytest 的环境可直接执行 `pytest -q`。
 

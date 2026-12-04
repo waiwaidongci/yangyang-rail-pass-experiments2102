@@ -1,13 +1,13 @@
 """Orchestrate actions that combine configuration, health, routing and evidence."""
-from . import assignment, audit, health, registry
+from . import assignment, audit, health, quota, registry
 
 
 def configure(db):
-    for module in (registry, assignment, health, audit):
+    for module in (registry, assignment, health, audit, quota):
         module.configure(db)
 
 
-def route_event(db, data):
+def route_event(db, data, pinned_plan_id=None):
     event = registry.key(data.get("event"), "event")
     name = registry.key(data.get("journey"), "journey")
     market = registry.key(data.get("market"), "market")
@@ -18,12 +18,14 @@ def route_event(db, data):
     previous = audit.prior(db, event, fingerprint)
     if previous is not None:
         return previous
-    decision = assignment.decide(db, data)
+    decision = assignment.decide(db, data, pinned_plan_id=pinned_plan_id)
     return audit.write(db, event, decision, fingerprint)
 
 
 def route_set(db, data):
     events = data.get("events")
+    if events is None:
+        events = data.get("requests", data.get("items"))
     if not isinstance(events, list) or not 1 <= len(events) <= 75:
         raise ValueError("Route between one and seventy-five events in a set")
     if any(not isinstance(item, dict) for item in events):
@@ -31,15 +33,28 @@ def route_set(db, data):
     event_ids = [registry.key(item.get("event"), "event") for item in events]
     if len(set(event_ids)) != len(event_ids):
         raise ValueError("An event cannot appear twice in the same set")
+    pinned_plan_id = data.get("quota_plan_id") or data.get("plan_id") or data.get("allocation_plan_id")
     db.execute("SAVEPOINT route_set")
     try:
-        results = [route_event(db, item) for item in events]
+        results = [
+            route_event(
+                db,
+                {**item, "quota_plan_id": item.get("quota_plan_id", pinned_plan_id)},
+                pinned_plan_id=item.get("quota_plan_id", pinned_plan_id),
+            )
+            for item in events
+        ]
     except Exception:
         db.execute("ROLLBACK TO route_set")
         db.execute("RELEASE route_set")
         raise
     db.execute("RELEASE route_set")
     return {"events": results, "count": len(results)}
+
+
+def route_quota_group(db, data):
+    """Route one concurrent purchase group against one explicit quota plan."""
+    return route_set(db, data)
 
 
 def show_journey(db, data):
@@ -114,10 +129,13 @@ def route_trace(db, data):
     record = audit.lookup(db, data)
     previous = record["decision"]
     state = health.lookup(db, previous["journey"], previous["planned_plan"])
-    return {
+    result = {
         **record, "current_gate": state, "gate_changed": state["state"] != previous["health"]["state"],
         "original_served_plan": previous["served_plan"],
     }
+    if previous.get("quota_plan_id"):
+        result["quota_plan_snapshot"] = quota.plan_view(db, previous["quota_plan_id"])
+    return result
 
 
 ACTIONS = {
@@ -134,10 +152,47 @@ ACTIONS = {
     "read_journey": show_journey,
     "route_event": route_event,
     "route_set": route_set,
+    "route_quota_group": route_quota_group,
+    "quota_route_set": route_quota_group,
+    "route_bucket_batch": route_quota_group,
     "audit_event": audit.lookup,
     "route_trace": route_trace,
     "verify_audit": audit.verify,
     "compare_route_phases": audit.compare_phases,
     "routing_summary": route_summary,
     "export_routes": audit.export,
+    # Atomic same-layer bucket quota repacking.
+    "adjust_quotas": quota.adjust_quotas,
+    "adjust_quota": quota.adjust_quotas,
+    "change_quotas": quota.adjust_quotas,
+    "modify_quotas": quota.adjust_quotas,
+    "set_quotas": quota.adjust_quotas,
+    "update_quotas": quota.adjust_quotas,
+    "update_bucket_quotas": quota.adjust_quotas,
+    "reallocate_quotas": quota.adjust_quotas,
+    "reallocate_quota": quota.adjust_quotas,
+    "reallocate_quota_batch": quota.adjust_quotas,
+    "batch_reallocate_quotas": quota.adjust_quotas,
+    "coordinate_quotas": quota.adjust_quotas,
+    "allocate_quotas": quota.adjust_quotas,
+    "allocate_buckets": quota.adjust_quotas,
+    "assign_buckets": quota.adjust_quotas,
+    "reallocate_buckets": quota.adjust_quotas,
+    "reassign_buckets": quota.adjust_quotas,
+    "redistribute_buckets": quota.adjust_quotas,
+    "rebalance_buckets": quota.adjust_quotas,
+    "repack_buckets": quota.adjust_quotas,
+    "batch_allocate_quotas": quota.adjust_quotas,
+    "apply_quota_plan": quota.adjust_quotas,
+    "plan_quota_reallocation": lambda db, data: quota.adjust_quotas(db, {**data, "dry_run": True}),
+    "preview_quota_plan": lambda db, data: quota.adjust_quotas(db, {**data, "dry_run": True}),
+    "quota_status": quota.quota_status,
+    "quota_overview": quota.quota_status,
+    "quota_plan": quota.quota_status,
+    "bucket_plan": quota.quota_status,
+    "read_quota_plan": quota.quota_status,
+    "get_quota_plan": quota.quota_status,
+    "quota_trace": quota.quota_trace,
+    "quota_readback": quota.quota_trace,
+    "bucket_quota_trace": quota.quota_trace,
 }
